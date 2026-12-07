@@ -5,132 +5,169 @@
 
 #define Epsilon 0.00000000000000000000000000001
 
+
 void Autoencoder(DataType* DataIn,
-				 unsigned int* DataDimensionP,	unsigned int* HiddenDimensionP,
-				 DataType* EncWeights, DataType* DecWeights,
-				 CoeffType* LearningRateP, CoeffType* MomentumP,
-				 DataType* DataOut,
-				 DataType* ErrorP)
+                 unsigned int* DataDimensionP,
+                 unsigned int* HiddenDimensionP,
+                 unsigned int* TrainingSizeP,
+                 DataType* EncWeights,
+                 DataType* DecWeights,
+                 CoeffType* LearningRateP,
+                 CoeffType* MomentumP,
+                 DataType* DataOut,
+                 DataType* ErrorP)
 {
 	#pragma HLS INTERFACE s_axilite port=return bundle=CONTROL_BUS
 
-	#pragma HLS INTERFACE mode=m_axi port=DataIn  offset=slave bundle=gmem depth=600
-    #pragma HLS INTERFACE mode=m_axi port=DataOut offset=slave bundle=gmem depth=600
-	#pragma HLS INTERFACE mode=m_axi port=EncWeights offset=slave bundle=gmem depth=40
-	#pragma HLS INTERFACE mode=m_axi port=DecWeights offset=slave bundle=gmem depth=40
+	#pragma HLS INTERFACE mode=m_axi port=DataIn offset=slave bundle=gmem depth=(MAX_INPUT_DIMENSION * MAX_SAMPLES)
+	#pragma HLS INTERFACE mode=m_axi port=DataOut offset=slave bundle=gmem depth=(MAX_INPUT_DIMENSION * MAX_SAMPLES)
+	#pragma HLS INTERFACE mode=m_axi port=EncWeights offset=slave bundle=gmem depth=MAX_WEIGHTS_SIZE
+	#pragma HLS INTERFACE mode=m_axi port=DecWeights offset=slave bundle=gmem depth=MAX_WEIGHTS_SIZE
+	#pragma HLS INTERFACE mode=m_axi port=ErrorP offset=slave bundle=gmem depth=MAX_EPOCHS
 
-    #pragma HLS INTERFACE mode=s_axilite port=HiddenDimensionP
-    #pragma HLS INTERFACE mode=s_axilite port=DataDimensionP
-	#pragma HLS INTERFACE mode=s_axilite port=DataIn
-	#pragma HLS INTERFACE mode=s_axilite port=DataOut
-	#pragma HLS INTERFACE mode=s_axilite port=LearningRateP
-	#pragma HLS INTERFACE mode=s_axilite port=MomentumP
-	#pragma HLS INTERFACE mode=s_axilite port=ErrorP
+	#pragma HLS INTERFACE mode=s_axilite port=HiddenDimensionP bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=DataDimensionP bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=TrainingSizeP bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=DataIn bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=DataOut bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=EncWeights bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=DecWeights bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=LearningRateP bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=MomentumP bundle=CONTROL_BUS
+	#pragma HLS INTERFACE mode=s_axilite port=ErrorP bundle=CONTROL_BUS
 
-	unsigned int DataDimension   = MAX_INPUT_DIMENSION ; //*DataDimensionP;
-	unsigned int HiddenDimension = MAX_HIDDEN_DIMENSION ; //*HiddenDimensionP;
-	unsigned int FullDimension = MAX_FULL_DIM; //DataDimension * HiddenDimension;
-	CoeffType LearningRate = 0.15; //*LearningRateP;
-	CoeffType Momentum = 0.9; //*MomentumP;
+    unsigned int DataDimension = *DataDimensionP;
+    unsigned int HiddenDimension = *HiddenDimensionP;
+    unsigned int TrainingSize = *TrainingSizeP;
 
-	//printf("%d %d %d %d %d \n", DataDimension, HiddenDimension, FullDimension, LearningRate, Momentum);
+    unsigned int FullDimension = DataDimension * HiddenDimension;
 
-	*ErrorP = 0.0;
+    CoeffType LearningRate = *LearningRateP;
+    CoeffType Momentum = *MomentumP;
 
-	DataType EncoderWeights[MAX_WEIGHTS_SIZE];
-	DataType DecoderWeights[MAX_WEIGHTS_SIZE];
+    // Local weight and activation buffers
 
-	DataType InputValues[MAX_INPUT_DIMENSION  * 150]; //100 = number of samples
-	DataType OutputValues[MAX_INPUT_DIMENSION  * 150];
-	DataType Error = 0.0;
+    DataType EncoderWeights[MAX_WEIGHTS_SIZE];
+    DataType DecoderWeights[MAX_WEIGHTS_SIZE];
 
-	#pragma HLS ARRAY_PARTITION variable=InputValues  type=complete
-	#pragma HLS ARRAY_PARTITION variable=OutputValues type=complete
-	#pragma HLS ARRAY_PARTITION variable=EncoderWeights type=complete
-	#pragma HLS ARRAY_PARTITION variable=DecoderWeights type=complete
+    DataType InputValues[MAX_INPUT_DIMENSION];
+    DataType OutputValues[MAX_INPUT_DIMENSION];
+    DataType HiddenValues[MAX_HIDDEN_DIMENSION];
 
+    DataType PrevEncoderWeightChanges[MAX_FULL_DIM] = {0};
+    DataType EncoderWeightChanges[MAX_FULL_DIM] = {0};
 
-	for (int d = 0 ; d < DataDimension * MAX_SAMPLES; ++d)
-	{
-		InputValues[d] = DataIn[d];
-	}
+    DataType PrevDecoderWeightChanges[MAX_FULL_DIM] = {0};
+    DataType DecoderWeightChanges[MAX_FULL_DIM] = {0};
 
+    DataType TotalErrorDeltas[MAX_FULL_DIM] = {0};
+    DataType Deltas[MAX_INPUT_DIMENSION] = {0};
 
-	for (int d = 0 ; d < DataDimension; ++d)
-	{
-		OutputValues[d] = 0.0;
-	}
+    DataType Error = 0.0;
 
-	for (int i = 0 ; i < FullDimension; ++i)
-	{
-		EncoderWeights[i] = EncWeights[i];
-		//printf("==> EncoderWeights[%d] = %f \n", i, EncoderWeights[i]);
-	}
+	#pragma HLS ARRAY_PARTITION variable=InputValues complete
+	#pragma HLS ARRAY_PARTITION variable=OutputValues complete
+	#pragma HLS ARRAY_PARTITION variable=HiddenValues complete
 
-	for (int i = 0 ; i < FullDimension; ++i)
-	{
-		DecoderWeights[i] = DecWeights[i];
-		//printf("==> DecoderWeights[%d] = %f \n", i, DecoderWeights[i]);
-	}
+    // Load initial weights from DDR
 
+    for (int i = 0; i < FullDimension; ++i)
+    {
+        EncoderWeights[i] = EncWeights[i];
+        DecoderWeights[i] = DecWeights[i];
+    }
 
-	//HiddenValues are needed for BackPropagate
-	DataType HiddenValues[MAX_HIDDEN_DIMENSION ];
+    // Training
 
-	//Store the previous WeighsChanges for Encoder and Decoder across all layers
-	DataType PrevEncoderWeightChanges[MAX_FULL_DIM] = {0};
-	DataType EncoderWeightChanges[MAX_FULL_DIM] = {0};
-	DataType PrevDecoderWeightChanges[MAX_FULL_DIM] = {0};
-	DataType DecoderWeightChanges[MAX_FULL_DIM] = {0};
-	DataType TotalErrorDeltas[MAX_FULL_DIM]= {0};
-	DataType Deltas[MAX_INPUT_DIMENSION ]= {0};
+    for (int epochs = 0; epochs < MAX_EPOCHS; ++epochs)
+    {
+        DataType EpochError = 0.0;
 
+        for (int s = 0; s < TrainingSize; ++s)
+        {
+            // Load one sample from DDR
 
-	int Count = 0;
-	for (int epochs = 0; epochs < MAX_EPOCHS; ++epochs)
-	{
-		for (int s = 0; s < MAX_SAMPLES; ++s)
-		{
-//			for (auto i = 0; i < HiddenDimension; i++)
-//			{
-//				printf(" 1. HiddenValues[%d] = %f \n", i, HiddenValues[i]);
-//			}
+            for (int d = 0; d < DataDimension; ++d)
+            {
+                InputValues[d] = DataIn[s * DataDimension + d];
+            }
 
-			//#pragma HLS PIPELINE off
-			FeedForward(&InputValues[s * DataDimension],
-						DataDimension, HiddenDimension,
-						EncoderWeights, DecoderWeights,
-						OutputValues, HiddenValues,
-						&Error);
+            // Forward propagation
 
-//			for (auto i = 0; i < HiddenDimension; i++)
-//			{
-//				printf(" 2. HiddenValues[%d] = %f \n", i, HiddenValues[i]);
-//			}
+            FeedForward(InputValues,
+                        DataDimension,
+                        HiddenDimension,
+                        EncoderWeights,
+                        DecoderWeights,
+                        OutputValues,
+                        HiddenValues,
+                        &Error);
 
-			*ErrorP = Error;
+            // Accumulate reconstruction error
 
+            EpochError += Error;
 
+            // Back propagation and weight updates
 
-			BackPropagate(	&InputValues[s * DataDimension], HiddenValues,
-							DataDimension, HiddenDimension,
-							EncoderWeights, DecoderWeights,
-							PrevEncoderWeightChanges, EncoderWeightChanges,
-							PrevDecoderWeightChanges, DecoderWeightChanges,
-							TotalErrorDeltas, Deltas,
-							LearningRate, Momentum,
-							OutputValues );
-		}
-		
+            BackPropagate(InputValues,
+                          HiddenValues,
+                          DataDimension,
+                          HiddenDimension,
+                          EncoderWeights,
+                          DecoderWeights,
+                          PrevEncoderWeightChanges,
+                          EncoderWeightChanges,
+                          PrevDecoderWeightChanges,
+                          DecoderWeightChanges,
+                          TotalErrorDeltas,
+                          Deltas,
+                          LearningRate,
+                          Momentum,
+                          OutputValues);
+        }
 
-		#ifndef __SYNTHESIS__
-			//if ((epochs % 1000) == 0)
-				 printf("%d %f \n", epochs, Error);
-		#endif
+        // Average error per feature per sample
 
-	}
+        ErrorP[epochs] =
+            EpochError / (TrainingSize * DataDimension);
 
-	//printf("Delta %f \n", Error);
+#ifndef __SYNTHESIS__
+        printf("%d %f\n", epochs, (double)ErrorP[epochs]);
+#endif
+    }
+
+    // Copy final trained weights back to DDR
+
+    for (int i = 0; i < FullDimension; ++i)
+    {
+        EncWeights[i] = EncoderWeights[i];
+        DecWeights[i] = DecoderWeights[i];
+    }
+
+    // Final reconstruction using trained weights
+
+    for (int s = 0; s < TrainingSize; ++s)
+    {
+        for (int d = 0; d < DataDimension; ++d)
+        {
+            InputValues[d] = DataIn[s * DataDimension + d];
+        }
+
+        FeedForward(InputValues,
+                    DataDimension,
+                    HiddenDimension,
+                    EncoderWeights,
+                    DecoderWeights,
+                    OutputValues,
+                    HiddenValues,
+                    &Error);
+
+        for (int d = 0; d < DataDimension; ++d)
+        {
+            DataOut[s * DataDimension + d] =
+                OutputValues[d];
+        }
+    }
 }
 
 
