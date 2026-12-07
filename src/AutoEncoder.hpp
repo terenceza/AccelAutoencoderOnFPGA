@@ -9,12 +9,12 @@
 	#include <cmath>
 #endif
 
-#define MAX_INPUT_DIMENSION  4
+#define MAX_INPUT_DIMENSION  25
 #define MAX_HIDDEN_DIMENSION  10
 #define MAX_FULL_DIM (MAX_INPUT_DIMENSION  * MAX_HIDDEN_DIMENSION )
-#define MAX_WEIGHTS_SIZE (MAX_INPUT_DIMENSION  * MAX_HIDDEN_DIMENSION )
+#define MAX_WEIGHTS_SIZE MAX_FULL_DIM
 #define MAX_EPOCHS 100
-#define MAX_SAMPLES 150
+#define MAX_SAMPLES 3000
 
 #ifdef __SYNTHESIS__
 	typedef ap_fixed<1, 16, AP_RND_ZERO> DataType, CoeffType;
@@ -25,6 +25,7 @@
 
 void Autoencoder(DataType* DataIn,
 				 unsigned int* DataDimensionP,	unsigned int* HiddenDimensionP,
+                 unsigned int* TrainingSizeP,
 				 DataType* EncWeights, DataType* DecWeights,
 				 CoeffType* LearningRateP, CoeffType* MomentumP,
 				 DataType* DataOut,
